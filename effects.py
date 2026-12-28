@@ -3,6 +3,8 @@ import math, random
 import pygame
 from PIL import Image, ImageOps, ImageSequence, ImageStat
 
+from media import Video, fit, is_video, surface
+
 MOTION = ["Parallax", "Breathing zoom", "Slow pan", "Camera shake", "Wavy", "Water ripple", "Heat haze"]
 PARTICLES = {"Rain": 320, "Wavy rain": 280, "Snow": 250, "Fireflies": 70, "Embers": 160,
              "Bubbles": 70, "Falling leaves": 50, "Shooting stars": 4}
@@ -11,7 +13,9 @@ ALL = MOTION + list(PARTICLES) + EXTRA
 
 
 def auto_effects(path):
-    """Pick a popular combination from the picture's colours."""
+    """Pick a popular combination from the picture's colours. Videos play as they are."""
+    if is_video(path):
+        return []
     with Image.open(path) as im:
         small = im.convert("RGB").resize((64, 64))
     r, g, b = ImageStat.Stat(small).mean
@@ -34,15 +38,14 @@ class Scene:
         self.w, self.h = w, h = size
         self.fx = set(auto_effects(path) if "Auto" in effects else effects)
         self.k = h / 1080  # keeps the preview looking like the real screen
-        self.big = (int(w * 1.08), int(h * 1.08))
-        self.frames = []
-        with Image.open(path) as im:
-            for i, frame in enumerate(ImageSequence.Iterator(im)):
-                if i == 90:
-                    break
-                ms = frame.info.get("duration", 100) or 100
-                pic = ImageOps.fit(ImageOps.exif_transpose(frame).convert("RGB"), self.big, Image.LANCZOS)
-                self.frames.append((pygame.image.frombuffer(pic.tobytes(), self.big, "RGB").copy(), ms / 1000))
+        # only movement needs spare picture round the edges; otherwise keep it 1:1 with the screen
+        spare = 1.08 if self.fx & set(MOTION) else 1
+        self.big = (int(w * spare), int(h * spare))
+        self.frames, self.video, self.master = [], None, None
+        if is_video(path):
+            self.video = Video(path, self.big)
+        else:
+            self.load(path)
         self.dots = [(name, [random.uniform(0, w), random.uniform(0, h), random.uniform(0.4, 1)])
                      for name, n in PARTICLES.items() if name in self.fx for _ in range(n)]
         self.layer = pygame.Surface(size, pygame.SRCALPHA)
@@ -55,13 +58,32 @@ class Scene:
             black.putalpha(alpha)
             self.shade = pygame.image.frombuffer(black.tobytes(), size, "RGBA").copy()
 
+    def load(self, path):
+        with Image.open(path) as im:
+            moving = getattr(im, "is_animated", False)
+            for i, frame in enumerate(ImageSequence.Iterator(im)):
+                if i == 90:
+                    break
+                ms = frame.info.get("duration", 100) or 100
+                pic = ImageOps.exif_transpose(frame).convert("RGB")
+                self.frames.append((surface(fit(pic, self.big)), ms / 1000))
+                if "Breathing zoom" in self.fx and not moving:
+                    # zoom from a larger copy of the original, so it is only resized once
+                    bw, bh = self.big
+                    k = max(1, min(1.5, pic.width / bw, pic.height / bh))
+                    if k > 1:
+                        self.master = surface(fit(pic, (int(bw * k), int(bh * k))))
+
     def draw(self, screen, dt, mouse=(0, 0)):
         self.t += dt
         self.ft += dt
         t, w, h, k, fx = self.t, self.w, self.h, self.k, self.fx
-        if self.ft >= self.frames[self.frame][1]:
-            self.frame, self.ft = (self.frame + 1) % len(self.frames), 0.0
-        img = self.frames[self.frame][0]
+        if self.video:
+            img = self.video.next(dt)
+        else:
+            if self.ft >= self.frames[self.frame][1]:
+                self.frame, self.ft = (self.frame + 1) % len(self.frames), 0.0
+            img = self.frames[self.frame][0]
         bw, bh = self.big
         mx, my = (bw - w) / 2, (bh - h) / 2
 
@@ -93,7 +115,10 @@ class Scene:
         if "Breathing zoom" in fx:
             z = (1 - math.cos(t * 0.7)) / 2
             cw, ch = int(bw - (bw - w) * z), int(bh - (bh - h) * z)
-            crop = img.subsurface(((bw - cw) // 2, (bh - ch) // 2, cw, ch))
+            src = self.master if self.master and img is not self.moved else img
+            r = src.get_width() / bw
+            sw, sh = min(src.get_width(), round(cw * r)), min(src.get_height(), round(ch * r))
+            crop = src.subsurface(((src.get_width() - sw) // 2, (src.get_height() - sh) // 2, sw, sh))
             screen.blit(pygame.transform.smoothscale(crop, (w, h)), (0, 0))
         else:
             screen.blit(img, (max(w - bw, min(0, x)), max(h - bh, min(0, y))))

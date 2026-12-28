@@ -11,7 +11,10 @@ os.makedirs(LIBRARY, exist_ok=True)
 
 def digest(path):
     with open(path, "rb") as f:
-        return hashlib.sha1(f.read()).hexdigest()
+        h = hashlib.sha1()
+        for block in iter(lambda: f.read(1 << 20), b""):  # videos can be large
+            h.update(block)
+        return h.hexdigest()
 
 
 def origins():
@@ -30,7 +33,7 @@ def remember(copy, source):
 
 
 def keep(path, name=None):
-    """Copy an image into the library and return the copy's path."""
+    """Copy a picture or video into the library and return the copy's path."""
     target = os.path.join(LIBRARY, digest(path)[:10], name or os.path.basename(path))
     if not os.path.exists(target):
         os.makedirs(os.path.dirname(target), exist_ok=True)
