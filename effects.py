@@ -42,7 +42,8 @@ def colour_effects(path):
 
 
 class Scene:
-    def __init__(self, path, effects, size, match=None):
+    def __init__(self, path, effects, size, match=None, trim=0):
+        self.trim = trim
         self.w, self.h = w, h = size
         self.fx = set(auto_effects(path) if "Auto" in effects else effects)
         self.k = h / 1080  # keeps the preview looking like the real screen
@@ -52,7 +53,7 @@ class Scene:
         self.frames, self.video, self.master = [], None, None
         self.lut = table(path, match) if match else None
         if is_video(path):
-            self.video = Video(path, self.big, self.lut)
+            self.video = Video(path, self.big, self.lut, trim)
         else:
             self.load(path)
         self.alive = Alive(path, self.big) if "Alive" in self.fx and not self.video else None
@@ -76,6 +77,7 @@ class Scene:
                     break
                 ms = frame.info.get("duration", 100) or 100
                 pic = ImageOps.exif_transpose(frame).convert("RGB")
+                pic = pic.crop((0, 0, pic.width, round(pic.height * (1 - self.trim))))
                 if self.lut is not None:
                     pic = Image.fromarray(recolour(np.asarray(pic), self.lut))
                 self.frames.append((surface(fit(pic, self.big)), ms / 1000))

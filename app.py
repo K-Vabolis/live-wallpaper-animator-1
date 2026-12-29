@@ -5,6 +5,8 @@ import pygame
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 import theme
+from shortcuts import ICON, PLACES, exists, set_shortcut
+from startup import NO_TRAY, launch
 from alive import arrows_path, load_arrows, still_path
 from finder import open_finder
 from colours import target
@@ -15,7 +17,12 @@ from store import CONFIG, STATE, keep, saved_images
 from upscale import enhance, needs_it
 
 dpi_aware()
+if os.name == "nt":  # so the taskbar shows our icon, not Python's
+    import ctypes
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("WallpaperMotion")
 root = theme.window("Wallpaper Motion")
+if os.name == "nt":
+    root.iconbitmap(default=ICON)
 root.resizable(True, True)
 screens = monitors()
 try:
@@ -24,7 +31,7 @@ try:
 except (OSError, ValueError):
     saved = {}
 setups = [{"path": saved.get(str(i), {}).get("path", ""), "effects": saved.get(str(i), {}).get("effects", ["Auto"]),
-           "on": saved.get(str(i), {}).get("on", True), "copy_from": saved.get(str(i), {}).get("copy_from", -1)}
+           "on": saved.get(str(i), {}).get("on", True), "copy_from": saved.get(str(i), {}).get("copy_from", -1), "trim": saved.get(str(i), {}).get("trim", 0)}
           for i in range(len(screens))]
 current, scene, photo, pending, last = 0, None, None, None, time.time()
 busy = set()  # pictures being enhanced right now
@@ -65,6 +72,7 @@ def select(n):
 
 
 def rebuild(*_):
+    trim.set(bool(setups[current]["trim"]))
     """Make a new preview scene at the current preview size, in the monitor's shape."""
     global scene, pending
     pending = None
@@ -78,7 +86,7 @@ def rebuild(*_):
         return
     try:
         scene = Scene(path, setups[current]["effects"], (max(2, int(w * k)), max(2, int(h * k))),
-                      colour_goal(current))
+                      colour_goal(current), setups[current]["trim"])
         auto = "Auto" in setups[current]["effects"]
         using = ", ".join(auto_effects(path)) or "no effects (video plays as it is)"
         note.config(text=f"Auto is using: {using}" if auto else "")
@@ -192,7 +200,8 @@ def paint_still():
     mw, mh = screens[current][2:]
     size = (800, round(800 * mh / mw))
     with Image.open(path) as im:
-        pic = ImageOps.fit(ImageOps.exif_transpose(im).convert("RGB"), size)
+        pic = ImageOps.exif_transpose(im).convert("RGB")
+        pic = ImageOps.fit(pic.crop((0, 0, pic.width, round(pic.height * (1 - setups[current]["trim"])))), size)
     saved_mask = still_path(path)
     mask = Image.new("L", size)
     if os.path.exists(saved_mask):
@@ -314,10 +323,7 @@ def apply():
     if not data:
         return messagebox.showerror("Wallpaper Motion", "Tick at least one monitor that has an image or video.")
     save_config()
-    token = str(time.time())
-    set_token(token)  # older wallpapers see a new token and close
-    for i in data:
-        subprocess.Popen([sys.executable, os.path.join(HERE, "player.py"), i, token])
+    launch(str(time.time()))  # older wallpapers see a new token and close
 
 
 layout = tk.Canvas(root, width=620, height=110, bg=theme.BG, highlightthickness=0)
@@ -358,6 +364,18 @@ def matching():
         note.config(text=f"Other monitors now copy Monitor {src + 1}. Press 'Set as wallpaper' to apply.")
 
 
+trim = tk.BooleanVar()
+
+
+def trimming():
+    setups[current]["trim"] = 0.06 if trim.get() else 0
+    save_config()
+    rebuild()
+
+
+tk.Checkbutton(root, text="Trim the bottom edge of this wallpaper (hides text there)", variable=trim,
+               command=trimming, bg=theme.BG, fg=theme.TEXT, selectcolor=theme.FIELD, activebackground=theme.BG,
+               activeforeground=theme.TEXT, font=theme.FONT).pack(anchor="w")
 choice = tk.Frame(root, bg=theme.BG)
 choice.pack(anchor="w", pady=4)
 theme.label(choice, "Copy colours from:").pack(side="left", padx=(0, 8))
@@ -403,4 +421,32 @@ for s, screen in zip(setups, screens):  # also enhance small pictures chosen in 
         improve(s["path"], screen[2:])
 animate()
 root.protocol("WM_DELETE_WINDOW", lambda: (save_config(), root.destroy()))
+def option(parent, text, value, changed):
+    var = tk.BooleanVar(value=value)
+    tk.Checkbutton(parent, text=text, variable=var, command=lambda: changed(var), bg=theme.BG, fg=theme.TEXT,
+                   selectcolor=theme.FIELD, activebackground=theme.BG, activeforeground=theme.TEXT,
+                   font=theme.FONT).pack(side="left", padx=(0, 8))
+
+
+def shortcut_changed(place, var):
+    try:
+        set_shortcut(place, var.get())
+    except (OSError, subprocess.SubprocessError) as e:
+        var.set(not var.get())
+        messagebox.showerror("Wallpaper Motion", f"Could not change that shortcut:\n{e}")
+
+
+def tray_changed(var):
+    if var.get():
+        if os.path.exists(NO_TRAY):
+            os.remove(NO_TRAY)
+    else:
+        open(NO_TRAY, "w").close()
+
+
+extras = tk.Frame(root, bg=theme.BG)
+extras.pack(anchor="w", pady=(8, 0))
+for place in PLACES:
+    option(extras, place, exists(place), lambda var, place=place: shortcut_changed(place, var))
+option(extras, "Tray icon", not os.path.exists(NO_TRAY), tray_changed)
 root.mainloop()

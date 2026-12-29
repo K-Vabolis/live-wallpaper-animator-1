@@ -24,7 +24,8 @@ def surface(pic):
 class Video:
     """Decodes one frame at a time, so long videos don't fill the memory. No sound."""
 
-    def __init__(self, path, size, lut=None):
+    def __init__(self, path, size, lut=None, trim=0):
+        self.trim = trim
         import cv2
         self.lut = lut
         from colours import recolour
@@ -42,6 +43,7 @@ class Video:
     def convert(self, frame):
         cv2 = self.cv2
         w, h = self.size
+        frame = frame[:round(frame.shape[0] * (1 - self.trim))]  # drop the bottom strip
         fh, fw = frame.shape[:2]
         k = max(w / fw, h / fh)
         cw, ch = min(fw, round(w / k)), min(fh, round(h / k))
