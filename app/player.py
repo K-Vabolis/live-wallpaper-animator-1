@@ -2,7 +2,9 @@
 import ctypes, json, os, sys, time, traceback
 import pygame
 from effects import Scene
-from store import CONFIG, STATE
+from store import CONFIG, STATE, HOME, library_items, same_picture
+import options
+from pause import covered, on_battery
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, "log.txt")
@@ -157,6 +159,22 @@ def token_now():
         return ""
 
 
+def next_slide(item, size):
+    """The next library wallpaper, with the settings last used on it."""
+    files = library_items()
+    if len(files) < 2:
+        return None
+    at = next((i for i, p in enumerate(files) if same_picture(p, item["path"])), -1)
+    item["path"] = path = files[(at + 1) % len(files)]
+    try:
+        with open(os.path.join(HOME, "wallpaper_settings.json")) as f:
+            saved = json.load(f).get(path, {})
+    except (OSError, ValueError):
+        saved = {}
+    return Scene(path, saved.get("effects", ["Auto"]), size, item.get("target"),
+                 saved.get("trim", 0), saved.get("adjust"))
+
+
 def main():
     index, token = sys.argv[1:3]
     dpi_aware()
@@ -168,14 +186,35 @@ def main():
     window = DesktopWindow(x, y, w, h) if WIN else None
     clock = pygame.time.Clock()
     frames = 0
+    opts, checked, paused, shown_for = options.load(), 0.0, False, 0.0
     while token_now() == token and (not window or window.u.IsWindow(window.hwnd)):
-        dt = min(clock.tick(30) / 1000, 0.1)
+        dt = min(clock.tick(opts["fps"]) / 1000, 0.1)
+        if time.time() - checked >= 1:  # once a second is enough
+            checked, opts = time.time(), options.load()
+            paused = frames > 0 and ((opts["pause_full"] and covered(x, y, w, h))
+                                     or (opts["pause_battery"] and on_battery()))
+            if not paused:
+                shown_for += 1
+            if opts["slides"] and shown_for >= opts["slides"] * 60:
+                shown_for = 0
+                try:
+                    scene = next_slide(item, (w, h)) or scene
+                except Exception:
+                    log(traceback.format_exc())  # keep the current one
+        if paused:
+            if window:
+                msg = wt.MSG()
+                while window.u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                    window.u.DispatchMessageW(ctypes.byref(msg))
+                window.restack()
+            time.sleep(0.25)
+            continue
         scene.draw(surface, dt, mouse_offset(x, y, w, h))
         if window:
             lines = window.show(surface)
             if frames == 0:
                 log(f"monitor {index}: first frame drew {lines} of {h} lines")
-            if frames % 30 == 0:
+            if frames % opts["fps"] == 0:
                 window.restack()
         frames += 1
     if window:  # remove our window and repaint the normal wallpaper

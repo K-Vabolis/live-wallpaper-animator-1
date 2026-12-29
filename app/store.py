@@ -1,4 +1,5 @@
 """Settings and a private copy of every image, kept in AppData so they survive deletes and updates."""
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import hashlib, json, os, shutil
 
@@ -91,8 +92,11 @@ def same_picture(a, b):
 
 def library_items():
     """One entry for each different picture or video: the largest copy of it."""
+    files = saved_images()
+    with ThreadPoolExecutor() as pool:  # open new files several at a time
+        list(pool.map(look, files))
     found = []
-    for path in sorted(saved_images(), key=lambda p: -look(p)[1]):
+    for path in sorted(files, key=lambda p: -look(p)[1]):
         if not path.endswith(".part") and not any(same_picture(path, other) for other in found):
             found.append(path)
     return sorted(found, key=lambda p: os.path.basename(p).lower())

@@ -6,15 +6,16 @@ import pygame
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 import theme
+import options
 from shortcuts import ICON, PLACES, exists, set_shortcut
 from startup import NO_TRAY, launch
 from alive import arrows_path, load_arrows, still_path
 from finder import open_finder, per_monitor_paths
 from colours import target
-from effects import ALL, MOTION, PARTICLES, EXTRA, Scene, auto_effects
+from effects import ALL, MOTION, PARTICLES, EXTRA, Scene, auto_effects, decode
 from media import VIDEO_EXT, is_video
 from player import HERE, dpi_aware, screens_with_names
-from layout import apply_positions, snap
+from layout import apply_positions, arrange, snap
 from store import CONFIG, HOME, STATE, keep, library_items, save_looks, saved_images, same_picture
 from upscale import enhance, needs_it
 
@@ -259,6 +260,74 @@ def apply_layout():
     keep_or_revert(before)
 
 
+def identify():
+    """Show each monitor's number on the monitor itself for a few seconds."""
+    for i, (x, y, w, h) in enumerate(screens):
+        tag = tk.Toplevel(root, bg=theme.ACCENT)
+        tag.overrideredirect(True)
+        tag.attributes("-topmost", True)
+        tag.geometry(f"260x220+{x + (w - 260) // 2}+{y + (h - 220) // 2}")
+        tk.Label(tag, text=str(i + 1), bg=theme.ACCENT, fg=theme.TEXT, font=("Segoe UI", 96, "bold")).pack(expand=True)
+        tag.after(3000, tag.destroy)
+
+
+def auto_arrange():
+    """Ask how the screens sit on the desk, then line them up to match."""
+    win = tk.Toplevel(root, bg=theme.BG, padx=18, pady=14)
+    win.title("Auto arrange")
+    shape = proposed or screens
+    tall = max(s[1] + s[3] for s in shape) - min(s[1] for s in shape)
+    wide = max(s[0] + s[2] for s in shape) - min(s[0] for s in shape)
+    stacked = tk.BooleanVar(value=tall > wide)
+    order = sorted(range(len(shape)), key=lambda i: (shape[i][1], shape[i][0]) if stacked.get() else shape[i][:2])
+    level = tk.DoubleVar(value=0.5 if stacked.get() else 1.0)
+    edges = tk.Frame(win, bg=theme.BG)
+
+    def radio(parent, text, var, value, command):
+        tk.Radiobutton(parent, text=text, variable=var, value=value, command=command, bg=theme.BG, fg=theme.TEXT,
+                       selectcolor=theme.FIELD, activebackground=theme.BG, activeforeground=theme.TEXT,
+                       font=theme.FONT).pack(anchor="w")
+
+    def preview_it():
+        made = arrange(screens, order, stacked.get(), level.get())
+        proposed[:] = [] if made == screens else made
+        offer_layout()
+        draw_layout()
+        way = "top to bottom" if stacked.get() else "left to right"
+        current_order.config(text=f"Order, {way}:  " + "  →  ".join(str(n + 1) for n in order))
+
+    def rebuild_edges():
+        for child in edges.winfo_children():
+            child.destroy()
+        names = ("Left edges", "Centres", "Right edges") if stacked.get() else ("Tops", "Middles", "Bottoms")
+        for value, name in zip((0.0, 0.5, 1.0), names):
+            radio(edges, name, level, value, preview_it)
+
+    def turned():
+        level.set(0.5 if stacked.get() else 1.0)
+        rebuild_edges()
+        preview_it()
+
+    def rotate():
+        order.append(order.pop(0))
+        preview_it()
+
+    theme.button(win, "Show numbers on my screens", identify).pack(anchor="w", pady=(0, 10))
+    theme.label(win, "How do they sit on your desk?").pack(anchor="w")
+    radio(win, "Side by side", stacked, False, turned)
+    radio(win, "One above the other", stacked, True, turned)
+    current_order = theme.label(win, "")
+    current_order.pack(anchor="w", pady=(10, 4))
+    theme.button(win, "Change order", rotate).pack(anchor="w")
+    theme.label(win, "What is level in real life?").pack(anchor="w", pady=(10, 0))
+    edges.pack(anchor="w")
+    theme.label(win, "Suggestion: Bottoms if both stand on the desk,\nMiddles if one is raised to eye level.",
+                muted=True).pack(anchor="w", pady=8)
+    theme.button(win, "Done", win.destroy, primary=True).pack(side="right")
+    rebuild_edges()
+    preview_it()
+
+
 def summary(path):
     used = (recall(path) or {}).get("effects")
     return "not set up yet" if used is None else ", ".join(used) or "no effects"
@@ -297,6 +366,10 @@ def library_zoom(step):
 
 
 def draw_library():
+    if not ready:
+        shelf.delete("all")
+        shelf.create_text(280, 80, text="Loading your library...", fill=theme.MUTED, font=theme.FONT)
+        return
     files = tuple(saved_images())
     if files != listed[0]:  # only compare pictures again when files have changed
         listed[:] = files, library_items()
@@ -489,6 +562,9 @@ def rebuild(*_):
     trim.set(bool(setups[current]["trim"]))
     path = setups[current]["path"]
     scene = None
+    if not ready:
+        preview.config(image="", text="Loading...")
+        return
     if not os.path.isfile(path):
         preview.config(image="", text="Browse for an image or video for this monitor")
         note.config(text="")
@@ -820,7 +896,10 @@ for title, names in (("", ["Auto"]), ("Motion", MOTION), ("Weather", list(PARTIC
     for i, name in enumerate(names):
         check(grid, name, ticks[name], lambda n=name: ticked(n)).grid(row=r + i // 3, column=i % 3, sticky="w")
     r += (len(names) + 2) // 3
-theme.button(side, "Motion arrows...", paint_still).pack(anchor="w", pady=4)
+tools = tk.Frame(side, bg=theme.BG)
+tools.pack(anchor="w", pady=4)
+theme.button(tools, "Motion arrows...", paint_still).pack(side="left")
+theme.button(tools, "Auto arrange monitors...", auto_arrange).pack(side="left", padx=(6, 0))
 
 
 def slid(_e=None):
@@ -879,26 +958,90 @@ for value, text in [(-1, "Off")] + [(i, str(i + 1)) for i in range(len(screens))
     tk.Radiobutton(choice, text=text, value=value, variable=source, command=matching, bg=theme.BG, fg=theme.TEXT,
                    selectcolor=theme.FIELD, activebackground=theme.BG, activeforeground=theme.TEXT,
                    font=theme.FONT).pack(side="left")
+opts = options.load()
+
+
+def choose(key, value):
+    opts[key] = value
+    options.save(opts)
+
+
+def menu(parent, text, key, choices):
+    theme.label(parent, text).pack(side="left")
+    var = tk.StringVar(value=next((k for k, v in choices.items() if v == opts[key]), list(choices)[0]))
+    box = tk.OptionMenu(parent, var, *choices, command=lambda name: choose(key, choices[str(name)]))
+    box.config(bg=theme.FIELD, fg=theme.TEXT, activebackground=theme.FIELD, activeforeground=theme.TEXT,
+               relief="flat", highlightthickness=0, font=theme.FONT)
+    box.pack(side="left", padx=(4, 10))
+
+
+timing = tk.Frame(side, bg=theme.BG)
+timing.pack(anchor="w", pady=(4, 0))
+menu(timing, "FPS", "fps", {"30": 30, "24": 24, "15": 15})
+menu(timing, "Slideshow", "slides", {"Off": 0, "1 min": 1, "5 min": 5, "15 min": 15, "1 hour": 60})
+pauses = tk.Frame(side, bg=theme.BG)
+pauses.pack(anchor="w")
+for key, text in (("pause_full", "Pause when covered"), ("pause_battery", "Pause on battery")):
+    var = tk.BooleanVar(value=opts[key])
+    check(pauses, text, var, lambda k=key, v=var: choose(k, v.get())).pack(side="left")
 bottom = tk.Frame(side, bg=theme.BG)
 bottom.pack(side="bottom", fill="x", pady=(8, 0))
 theme.button(bottom, "Set as wallpaper", apply, primary=True).pack(side="right")
 theme.button(bottom, "Stop wallpaper", lambda: set_token("stop")).pack(side="left")
 stage.bind("<Configure>", later)
-for s in setups:  # keep copies of any image already set, with that image's own settings
-    if os.path.isfile(s["path"]):
-        s["path"] = keep(s["path"])
-        if recall(s["path"]):
-            s.update(recall(s["path"]))
-select(0)
-for s, screen in zip(setups, screens):  # also enhance small pictures chosen in an older version
-    if os.path.isfile(s["path"]):
-        if not recall(s["path"]):
-            memory[s["path"]] = {"effects": s["effects"], "adjust": s["adjust"], "trim": s["trim"]}
-        improve(s["path"], screen[2:])
+
+
+ready = False  # becomes True once the library and first preview have loaded
+
+
+def start_loading():
+    """The window is already showing; do the slow reading behind it."""
+    select(0)
+    done = threading.Event()
+    path = setups[current]["path"]
+    first = preview_args(current) if os.path.isfile(path) else None
+
+    def work():
+        try:
+            listed[:] = tuple(saved_images()), library_items()
+            save_looks()
+            for s in setups:  # keep copies of any image already set, with that image's own settings
+                if os.path.isfile(s["path"]):
+                    s["path"] = keep(s["path"])
+                    found = recall(s["path"])
+                    if found:
+                        s.update(found)
+                    else:
+                        memory[s["path"]] = {"effects": s["effects"], "adjust": s["adjust"], "trim": s["trim"]}
+                    if not is_video(s["path"]):
+                        decode(s["path"])
+                        auto_effects(s["path"])
+            if first:  # build the first preview here too
+                keep_scene(first[1], Scene(*first[0]))
+        except Exception:
+            pass  # the preview reports a file that can't be opened
+        finally:
+            done.set()
+
+    def check():
+        global ready
+        if not done.is_set():
+            return root.after(50, check)
+        ready = True
+        select(current)
+        for s, screen in zip(setups, screens):  # also enhance small pictures chosen in an older version
+            if os.path.isfile(s["path"]):
+                improve(s["path"], screen[2:])
+        root.after(300, warm)
+
+    threading.Thread(target=work, daemon=True).start()
+    check()
+
+
 threading.Thread(target=loader, daemon=True).start()
-draw_library()
 show_arrivals()
-root.after(600, warm)
+root.update()  # show the window before anything slow
+root.after(10, start_loading)
 animate()
 root.protocol("WM_DELETE_WINDOW", lambda: (save_config(), root.destroy()))
 def option(parent, text, value, changed):

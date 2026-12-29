@@ -11,7 +11,7 @@ import numpy as np
 from colours import recolour, table
 from media import Video, fit, is_video, surface
 
-MOTION = ["Alive", "Parallax", "Breathing zoom", "Slow pan", "Camera shake", "Wavy", "Water ripple", "Heat haze"]
+MOTION = ["Alive", "Wind", "Breathe", "Flowing water", "Drifting sky", "Glow"]
 PARTICLES = {"Rain": 320, "Wavy rain": 280, "Snow": 250, "Fireflies": 70, "Embers": 160,
              "Bubbles": 70, "Falling leaves": 50, "Shooting stars": 4}
 EXTRA = ["Lightning", "Fog", "Light rays", "Colour pulse", "Vignette"]
@@ -23,8 +23,7 @@ def auto_effects(path):
     """Pick a popular combination from the picture's colours. Videos play as they are."""
     if is_video(path):
         return []
-    extra = [e for e in colour_effects(path) if e not in ("Parallax", "Breathing zoom")]
-    return ["Alive"] + extra
+    return ["Alive"] + colour_effects(path)
 
 
 def colour_effects(path):
@@ -32,16 +31,16 @@ def colour_effects(path):
     r, g, b = ImageStat.Stat(small).mean
     br, bg, bb = ImageStat.Stat(small.crop((0, 43, 64, 64))).mean
     if r > b * 1.5 and r > g * 1.2:
-        return ["Embers", "Heat haze", "Vignette"]
+        return ["Embers", "Glow", "Vignette"]
     if bb > br * 1.3 and bb > bg:
-        return ["Water ripple", "Light rays"]
+        return ["Flowing water", "Light rays"]
     if (r + g + b) / 3 < 90:
-        return ["Wavy rain", "Lightning", "Fog"] if b > r else ["Fireflies", "Breathing zoom"]
+        return ["Wavy rain", "Lightning", "Fog"] if b > r else ["Fireflies", "Glow"]
     if (r + g + b) / 3 > 170:
-        return ["Snow", "Parallax"]
+        return ["Snow", "Drifting sky"]
     if g > r and g > b:
-        return ["Falling leaves", "Light rays"]
-    return ["Parallax", "Fireflies"]
+        return ["Falling leaves", "Wind"]
+    return ["Fireflies", "Breathe"]
 
 
 @lru_cache(maxsize=6)
@@ -66,21 +65,18 @@ class Scene:
         self.w, self.h = w, h = size
         self.fx = set(auto_effects(path) if "Auto" in effects else effects)
         self.k = h / 1080  # keeps the preview looking like the real screen
-        # only movement needs spare picture round the edges; otherwise keep it 1:1 with the screen
-        spare = 1.08 if self.fx & set(MOTION) - {"Alive"} else 1
-        self.big = (int(w * spare), int(h * spare))
-        self.frames, self.video, self.master = [], None, None
+        self.big = size
+        self.frames, self.video = [], None
         self.lut = table(path, match) if match else None
         if is_video(path):
             self.video = Video(path, self.big, self.grade, trim)
         else:
             self.load(path)
-        self.alive = Alive(path, self.big) if "Alive" in self.fx and not self.video else None
+        self.alive = Alive(path, self.big, self.fx) if self.fx & set(MOTION) and not self.video else None
         self.dots = [(name, [random.uniform(0, w), random.uniform(0, h), random.uniform(0.4, 1)])
                      for name, n in PARTICLES.items() if name in self.fx for _ in range(n)]
         self.layer = pygame.Surface(size, pygame.SRCALPHA)
-        self.moved = pygame.Surface(self.big)
-        self.t, self.frame, self.ft, self.px, self.py, self.flash = 0.0, 0, 0.0, 0.0, 0.0, 0.0
+        self.t, self.frame, self.ft, self.flash = 0.0, 0, 0.0, 0.0
         self.shade = None
         if "Vignette" in self.fx:
             alpha = Image.radial_gradient("L").resize(size).point(lambda v: max(0, v - 90))
@@ -101,18 +97,12 @@ class Scene:
         return rgb
 
     def load(self, path):
-        frames, moving = decode(path)
+        frames = decode(path)[0]
         if frames:
             for pic, seconds in frames:
                 pic = pic.crop((0, 0, pic.width, round(pic.height * (1 - self.trim))))
                 pic = Image.fromarray(self.grade(np.asarray(pic)))
                 self.frames.append((surface(fit(pic, self.big)), seconds))
-                if "Breathing zoom" in self.fx and not moving:
-                    # zoom from a larger copy of the original, so it is only resized once
-                    bw, bh = self.big
-                    k = max(1, min(1.5, pic.width / bw, pic.height / bh))
-                    if k > 1:
-                        self.master = surface(fit(pic, (int(bw * k), int(bh * k))))
 
     def draw(self, screen, dt, mouse=(0, 0)):
         dt *= self.speed
@@ -125,47 +115,9 @@ class Scene:
             if self.ft >= self.frames[self.frame][1]:
                 self.frame, self.ft = (self.frame + 1) % len(self.frames), 0.0
             img = self.frames[self.frame][0]
-        original = img
         if self.alive:
             img = self.alive.draw(img, self.t)
-        bw, bh = self.big
-        mx, my = (bw - w) / 2, (bh - h) / 2
-
-        if fx & {"Wavy", "Water ripple", "Heat haze"}:
-            self.moved.blit(img, (0, 0))
-            step = max(2, int(4 * k))
-            for y in range(0, bh, step):
-                off = 0.0
-                if "Wavy" in fx:
-                    off += math.sin(y / (90 * k) + t * 1.6) * 9 * k
-                if "Water ripple" in fx and y > bh * 0.62:
-                    off += math.sin(y / (18 * k) + t * 2.8) * 7 * k
-                if "Heat haze" in fx and y > bh * 0.45:
-                    off += math.sin(y / (9 * k) + t * 7) * 2.5 * k
-                if off:
-                    self.moved.blit(img, (off, y), (0, y, bw, step))
-            img = self.moved
-
-        x, y = -mx, -my
-        if "Parallax" in fx:
-            self.px += (mouse[0] - self.px) * 0.08
-            self.py += (mouse[1] - self.py) * 0.08
-            x, y = -mx * (1 + self.px * 0.8), -my * (1 + self.py * 0.8)
-        if "Slow pan" in fx:
-            x += math.sin(t * 0.2) * mx * 0.9
-        if "Camera shake" in fx:
-            x += math.sin(t * 2.1) * 6 * k + math.sin(t * 5.3) * 2 * k
-            y += math.cos(t * 1.7) * 5 * k
-        if "Breathing zoom" in fx:
-            z = (1 - math.cos(t * 0.7)) / 2
-            cw, ch = int(bw - (bw - w) * z), int(bh - (bh - h) * z)
-            src = self.master if self.master and img is original else img
-            r = src.get_width() / bw
-            sw, sh = min(src.get_width(), round(cw * r)), min(src.get_height(), round(ch * r))
-            crop = src.subsurface(((src.get_width() - sw) // 2, (src.get_height() - sh) // 2, sw, sh))
-            screen.blit(pygame.transform.smoothscale(crop, (w, h)), (0, 0))
-        else:
-            screen.blit(img, (max(w - bw, min(0, x)), max(h - bh, min(0, y))))
+        screen.blit(img, (0, 0))
 
         layer = self.layer
         layer.fill((0, 0, 0, 0))

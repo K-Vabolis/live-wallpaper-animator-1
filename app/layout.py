@@ -63,3 +63,19 @@ def is_primary(device):
     mode.size = ctypes.sizeof(DevMode)
     ctypes.windll.user32.EnumDisplaySettingsW(device, -1, ctypes.byref(mode))
     return mode.x == 0 and mode.y == 0
+
+
+def arrange(rects, order, stacked, level):
+    """Line the monitors up in this order. level: 0 = tops/left edges, 0.5 = middles, 1 = bottoms/right edges."""
+    across = 1 if stacked else 0  # which of width/height runs along the row
+    other = 1 - across
+    biggest = max(r[2 + other] for r in rects)
+    placed, at = list(rects), 0
+    for n in order:
+        w, h = rects[n][2:]
+        spot = [0, 0]
+        spot[across] = at
+        spot[other] = round((biggest - (w, h)[other]) * level)
+        placed[n] = (*spot, w, h)
+        at += (w, h)[across]
+    return placed

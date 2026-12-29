@@ -4,12 +4,15 @@ A dark-themed Windows app that turns your images and videos into animated deskto
 
 ## Features
 - Image and video wallpapers (videos loop without sound)
-- Monitor previews: select a screen and change its wallpaper
-- Drag monitors to rearrange them, then apply the layout to Windows
+- Motion for still pictures: Alive, Wind, Breathe, Flowing water, Drifting sky, Glow
+- Motion arrows and a keep-still brush
+- Weather and extra effects
+- Slideshow through your library
+- Pauses when a window covers the screen, or optionally on battery
+- 15, 24 or 30 FPS
 - Library with search, four thumbnail sizes and a zoomable viewer
-- Effects and settings saved for each wallpaper
-- Alive effect, motion arrows and a keep-still brush
-- Brightness, contrast, saturation and speed controls
+- Settings saved for each wallpaper
+- Drag or auto arrange monitors, then apply the layout to Windows
 - Copy colours from one monitor to the others
 - AI enhancement for small pictures, processed on your own PC
 - Optional desktop icon, Start menu entry, tray icon and start with Windows
@@ -31,6 +34,7 @@ Close the app, run `Uninstall.bat` and click **Uninstall**. Your settings and li
 ├── Install.bat
 ├── Uninstall.bat
 ├── Wallpaper_Motion.bat
+├── README.txt
 ├── app/       program code
 └── assets/    icon, AI model and its licence
 ```
