@@ -26,20 +26,32 @@ def dpi_aware():
         u.SetProcessDPIAware()
 
 
-def monitors():
-    """(x, y, width, height) for every screen, in real pixels."""
+def screens_with_names():
+    """[(device name, (x, y, width, height))] in Windows' display-number order, so moving them keeps the order."""
     if not WIN:
-        return [(0, 0, 1920, 1080), (1920, 0, 2560, 1440)]
+        return [("DISPLAY1", (0, 0, 1920, 1080)), ("DISPLAY2", (1920, 0, 2560, 1440))]
+
+    class Info(ctypes.Structure):
+        _fields_ = [("size", wt.DWORD), ("area", wt.RECT), ("work", wt.RECT), ("flags", wt.DWORD),
+                    ("device", wt.WCHAR * 32)]
+
     found = []
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HANDLE, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM)
-    def each(_m, _dc, rect, _data):
-        r = rect.contents
-        found.append((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    def each(monitor, _dc, rect, _data):
+        r, info = rect.contents, Info()
+        info.size = ctypes.sizeof(Info)
+        ctypes.windll.user32.GetMonitorInfoW(wt.HANDLE(monitor), ctypes.byref(info))
+        found.append((info.device, (r.left, r.top, r.right - r.left, r.bottom - r.top)))
         return True
 
     ctypes.windll.user32.EnumDisplayMonitors(None, None, each, 0)
-    return sorted(found)
+    return sorted(found, key=lambda f: (int("".join(c for c in f[0] if c.isdigit()) or 0), f[1]))
+
+
+def monitors():
+    """(x, y, width, height) for every screen, in real pixels."""
+    return [rect for _, rect in screens_with_names()]
 
 
 class BitmapHeader(ctypes.Structure if WIN else object):
@@ -151,7 +163,7 @@ def main():
     with open(CONFIG) as f:
         item = json.load(f)[index]
     x, y, w, h = item["rect"]
-    scene = Scene(item["path"], item["effects"], (w, h), item.get("target"), item.get("trim", 0))
+    scene = Scene(item["path"], item["effects"], (w, h), item.get("target"), item.get("trim", 0), item.get("adjust"))
     surface = pygame.Surface((w, h), 0, 32)
     window = DesktopWindow(x, y, w, h) if WIN else None
     clock = pygame.time.Clock()

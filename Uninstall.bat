@@ -1,4 +1,4 @@
 @echo off
 set "APPDIR=%~dp0"
 cd /d "%TEMP%"
-start "" pythonw "%APPDIR%uninstall.py"
+start "" pythonw "%APPDIR%app\uninstall.py"

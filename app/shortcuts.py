@@ -2,7 +2,8 @@
 import ctypes, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ICON = os.path.join(HERE, "app.ico")
+ICON = os.path.join(HERE, "..", "assets", "app.ico")
+ICON = os.path.normpath(ICON)
 # name: (Windows folder number, script the shortcut runs)
 PLACES = {"Desktop icon": (0x10, "app.py"), "Start menu": (0x02, "app.py"), "Start with Windows": (0x07, "startup.py")}
 

@@ -4,6 +4,9 @@ import pygame
 from PIL import Image, ImageOps, ImageSequence, ImageStat
 
 from alive import Alive
+from functools import lru_cache
+
+import cv2
 import numpy as np
 from colours import recolour, table
 from media import Video, fit, is_video, surface
@@ -15,6 +18,7 @@ EXTRA = ["Lightning", "Fog", "Light rays", "Colour pulse", "Vignette"]
 ALL = MOTION + list(PARTICLES) + EXTRA
 
 
+@lru_cache(maxsize=64)
 def auto_effects(path):
     """Pick a popular combination from the picture's colours. Videos play as they are."""
     if is_video(path):
@@ -24,8 +28,7 @@ def auto_effects(path):
 
 
 def colour_effects(path):
-    with Image.open(path) as im:
-        small = im.convert("RGB").resize((64, 64))
+    small = decode(path)[0][0][0].resize((64, 64))  # reuses the picture the preview loads
     r, g, b = ImageStat.Stat(small).mean
     br, bg, bb = ImageStat.Stat(small.crop((0, 43, 64, 64))).mean
     if r > b * 1.5 and r > g * 1.2:
@@ -41,9 +44,25 @@ def colour_effects(path):
     return ["Parallax", "Fireflies"]
 
 
+@lru_cache(maxsize=6)
+def decode(path):
+    """[(picture, seconds)] and whether it is animated. Kept so switching back is instant."""
+    frames = []
+    with Image.open(path) as im:
+        moving = getattr(im, "is_animated", False)
+        for i, frame in enumerate(ImageSequence.Iterator(im)):
+            if i == 90:
+                break
+            ms = frame.info.get("duration", 100) or 100
+            frames.append((ImageOps.exif_transpose(frame).convert("RGB"), ms / 1000))
+    return frames, moving
+
+
 class Scene:
-    def __init__(self, path, effects, size, match=None, trim=0):
+    def __init__(self, path, effects, size, match=None, trim=0, adjust=None):
         self.trim = trim
+        self.adjust = adjust or {}
+        self.speed = self.adjust.get("speed", 100) / 100
         self.w, self.h = w, h = size
         self.fx = set(auto_effects(path) if "Auto" in effects else effects)
         self.k = h / 1080  # keeps the preview looking like the real screen
@@ -53,7 +72,7 @@ class Scene:
         self.frames, self.video, self.master = [], None, None
         self.lut = table(path, match) if match else None
         if is_video(path):
-            self.video = Video(path, self.big, self.lut, trim)
+            self.video = Video(path, self.big, self.grade, trim)
         else:
             self.load(path)
         self.alive = Alive(path, self.big) if "Alive" in self.fx and not self.video else None
@@ -69,18 +88,25 @@ class Scene:
             black.putalpha(alpha)
             self.shade = pygame.image.frombuffer(black.tobytes(), size, "RGBA").copy()
 
+    def grade(self, rgb):
+        """Colour copying, then the brightness, contrast and saturation sliders."""
+        if self.lut is not None:
+            rgb = recolour(rgb, self.lut)
+        b, c, s = (self.adjust.get(k, 100) / 100 for k in ("brightness", "contrast", "saturation"))
+        if b != 1 or c != 1:
+            rgb = cv2.addWeighted(rgb, c, rgb, 0, 128 * (1 - c) + 128 * (b - 1))
+        if s != 1:
+            grey = cv2.cvtColor(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
+            rgb = cv2.addWeighted(rgb, s, grey, 1 - s, 0)
+        return rgb
+
     def load(self, path):
-        with Image.open(path) as im:
-            moving = getattr(im, "is_animated", False)
-            for i, frame in enumerate(ImageSequence.Iterator(im)):
-                if i == 90:
-                    break
-                ms = frame.info.get("duration", 100) or 100
-                pic = ImageOps.exif_transpose(frame).convert("RGB")
+        frames, moving = decode(path)
+        if frames:
+            for pic, seconds in frames:
                 pic = pic.crop((0, 0, pic.width, round(pic.height * (1 - self.trim))))
-                if self.lut is not None:
-                    pic = Image.fromarray(recolour(np.asarray(pic), self.lut))
-                self.frames.append((surface(fit(pic, self.big)), ms / 1000))
+                pic = Image.fromarray(self.grade(np.asarray(pic)))
+                self.frames.append((surface(fit(pic, self.big)), seconds))
                 if "Breathing zoom" in self.fx and not moving:
                     # zoom from a larger copy of the original, so it is only resized once
                     bw, bh = self.big
@@ -89,6 +115,7 @@ class Scene:
                         self.master = surface(fit(pic, (int(bw * k), int(bh * k))))
 
     def draw(self, screen, dt, mouse=(0, 0)):
+        dt *= self.speed
         self.t += dt
         self.ft += dt
         t, w, h, k, fx = self.t, self.w, self.h, self.k, self.fx

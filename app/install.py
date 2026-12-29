@@ -3,7 +3,7 @@ import importlib.util, os, shutil, site, subprocess, sys
 import tkinter as tk
 from tkinter import messagebox
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the folder above app\
 DEST = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Programs", "WallpaperMotion")
 
 
@@ -44,9 +44,12 @@ def main():
             if os.path.normcase(HERE) != os.path.normcase(DEST):
                 shutil.copytree(HERE, DEST, dirs_exist_ok=True,
                                 ignore=shutil.ignore_patterns("__pycache__", "log.txt"))
+                for name in os.listdir(DEST):  # files left loose by older versions
+                    if name.endswith((".py", ".onnx", ".ico")) or name == "upscale_LICENSE.txt":
+                        os.remove(os.path.join(DEST, name))
 
         def shortcuts():
-            sys.path.insert(0, DEST)  # so the shortcuts point at the installed copy
+            sys.path.insert(0, os.path.join(DEST, "app"))  # so the shortcuts point at the installed copy
             sys.modules.pop("shortcuts", None)
             from shortcuts import PLACES, set_shortcut
             from startup import NO_TRAY
@@ -60,7 +63,7 @@ def main():
         def done():
             if wanted["Open the app when finished"]:
                 from shortcuts import pythonw
-                subprocess.Popen([pythonw(), os.path.join(DEST, "app.py")], cwd=DEST)
+                subprocess.Popen([pythonw(), os.path.join(DEST, "app", "app.py")], cwd=DEST)
             messagebox.showinfo("Wallpaper Motion Setup", "Wallpaper Motion is installed.")
             root.destroy()
 

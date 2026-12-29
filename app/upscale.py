@@ -5,7 +5,7 @@ from PIL import Image, ImageOps
 
 from store import LIBRARY, digest
 
-MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "upscale_x4.onnx")
+MODEL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "upscale_x4.onnx")
 
 
 def needs_it(path, screen):

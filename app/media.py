@@ -24,12 +24,10 @@ def surface(pic):
 class Video:
     """Decodes one frame at a time, so long videos don't fill the memory. No sound."""
 
-    def __init__(self, path, size, lut=None, trim=0):
+    def __init__(self, path, size, grade=None, trim=0):
         self.trim = trim
         import cv2
-        self.lut = lut
-        from colours import recolour
-        self.recolour = recolour
+        self.grade = grade
         self.cv2, self.path, self.size = cv2, path, size
         self.cap = cv2.VideoCapture(path)
         fps = self.cap.get(cv2.CAP_PROP_FPS)
@@ -52,8 +50,8 @@ class Video:
         if (cw, ch) != (w, h):
             frame = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        if self.lut is not None:
-            frame = self.recolour(frame, self.lut)
+        if self.grade:
+            frame = self.grade(frame)
         return pygame.image.frombuffer(frame.tobytes(), self.size, "RGB").copy()
 
     def next(self, dt):

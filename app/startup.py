@@ -11,6 +11,12 @@ def launch(token):
     """Start a player for each ticked monitor, and the tray icon if wanted."""
     with open(CONFIG) as f:
         data = json.load(f)
+    now = monitors()  # the screens may have been moved since the settings were saved
+    for i, item in data.items():
+        if int(i) < len(now):
+            item["rect"] = now[int(i)]
+    with open(CONFIG, "w") as f:
+        json.dump(data, f)
     with open(STATE, "w") as f:
         f.write(token)
     for i, item in data.items():
