@@ -151,7 +151,7 @@ def main():
     with open(CONFIG) as f:
         item = json.load(f)[index]
     x, y, w, h = item["rect"]
-    scene = Scene(item["path"], item["effects"], (w, h))
+    scene = Scene(item["path"], item["effects"], (w, h), item.get("target"))
     surface = pygame.Surface((w, h), 0, 32)
     window = DesktopWindow(x, y, w, h) if WIN else None
     clock = pygame.time.Clock()

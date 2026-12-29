@@ -2,10 +2,12 @@ import json, os, shutil, subprocess, sys, threading, time
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import pygame
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 import theme
+from alive import arrows_path, load_arrows, still_path
 from finder import open_finder
+from colours import target
 from effects import ALL, MOTION, PARTICLES, EXTRA, Scene, auto_effects
 from media import VIDEO_EXT, is_video
 from player import HERE, dpi_aware, monitors
@@ -22,11 +24,19 @@ try:
 except (OSError, ValueError):
     saved = {}
 setups = [{"path": saved.get(str(i), {}).get("path", ""), "effects": saved.get(str(i), {}).get("effects", ["Auto"]),
-           "on": saved.get(str(i), {}).get("on", True)}
+           "on": saved.get(str(i), {}).get("on", True), "copy_from": saved.get(str(i), {}).get("copy_from", -1)}
           for i in range(len(screens))]
 current, scene, photo, pending, last = 0, None, None, None, time.time()
 busy = set()  # pictures being enhanced right now
 ticks = {name: tk.BooleanVar() for name in ["Auto"] + ALL}
+
+
+def colour_goal(n):
+    """Colours that monitor n should copy, or None if it keeps its own."""
+    src = source.get()
+    if src < 0 or src == n or not os.path.isfile(setups[src]["path"]):
+        return None
+    return target([setups[src]["path"]])
 
 
 def draw_layout():
@@ -67,7 +77,8 @@ def rebuild(*_):
         note.config(text="")
         return
     try:
-        scene = Scene(path, setups[current]["effects"], (max(2, int(w * k)), max(2, int(h * k))))
+        scene = Scene(path, setups[current]["effects"], (max(2, int(w * k)), max(2, int(h * k))),
+                      colour_goal(current))
         auto = "Auto" in setups[current]["effects"]
         using = ", ".join(auto_effects(path)) or "no effects (video plays as it is)"
         note.config(text=f"Auto is using: {using}" if auto else "")
@@ -173,8 +184,79 @@ def improve(path, screen):
     check()
 
 
+def paint_still():
+    """Left-drag brushes what must not move; right-drag draws the direction something should flow."""
+    path = setups[current]["path"]
+    if not os.path.isfile(path) or is_video(path):
+        return messagebox.showinfo("Wallpaper Motion", "Choose a picture first.")
+    mw, mh = screens[current][2:]
+    size = (800, round(800 * mh / mw))
+    with Image.open(path) as im:
+        pic = ImageOps.fit(ImageOps.exif_transpose(im).convert("RGB"), size)
+    saved_mask = still_path(path)
+    mask = Image.new("L", size)
+    if os.path.exists(saved_mask):
+        with Image.open(saved_mask) as im:
+            mask = ImageOps.fit(im.convert("L"), size)
+    arrows, start = load_arrows(path), []
+    win = tk.Toplevel(root, bg=theme.BG, padx=12, pady=12)
+    win.title("Motion")
+    theme.label(win, "Left-drag: keep still (red).   Right-drag: arrow showing which way to flow.").pack(pady=(0, 8))
+    view = tk.Label(win, bd=0, cursor="crosshair")
+    view.pack()
+
+    def show():
+        red = Image.new("RGB", size, (255, 60, 60))
+        shown = Image.composite(red, pic, mask.point(lambda v: v // 2))
+        pen = ImageDraw.Draw(shown)
+        for x0, y0, x1, y1 in arrows:
+            x0, y0, x1, y1 = x0 * size[0], y0 * size[1], x1 * size[0], y1 * size[1]
+            pen.line((x0, y0, x1, y1), fill=theme.ACCENT, width=4)
+            pen.ellipse((x1 - 7, y1 - 7, x1 + 7, y1 + 7), fill=theme.ACCENT)  # the dot is the head
+        win.photo = ImageTk.PhotoImage(shown)
+        view.config(image=win.photo)
+
+    def brush(e):
+        ImageDraw.Draw(mask).ellipse((e.x - 22, e.y - 22, e.x + 22, e.y + 22), fill=255)
+        show()
+
+    def arrow_end(e):
+        if start and abs(e.x - start[0][0]) + abs(e.y - start[0][1]) > 10:
+            x0, y0 = start[0]
+            arrows.append((x0 / size[0], y0 / size[1], e.x / size[0], e.y / size[1]))
+            show()
+
+    def undo():
+        if arrows:
+            arrows.pop()
+            show()
+
+    def clear():
+        arrows.clear()
+        mask.paste(0, (0, 0) + size)
+        show()
+
+    def done():
+        os.makedirs(os.path.dirname(saved_mask), exist_ok=True)
+        mask.save(saved_mask)
+        with open(arrows_path(path), "w") as f:
+            json.dump(arrows, f)
+        win.destroy()
+        ticks["Alive"].set(True)  # arrows only work with Alive
+        ticked("Alive")
+
+    view.bind("<Button-1>", brush)
+    view.bind("<B1-Motion>", brush)
+    view.bind("<Button-3>", lambda e: start.__setitem__(slice(None), [(e.x, e.y)]))
+    view.bind("<ButtonRelease-3>", arrow_end)
+    theme.button(win, "Undo arrow", undo).pack(side="left", padx=(0, 8), pady=(8, 0))
+    theme.button(win, "Save", done, primary=True).pack(side="right", pady=(8, 0))
+    theme.button(win, "Clear", clear).pack(side="left", pady=(8, 0))
+    show()
+
+
 def save_config():
-    data = {str(i): dict(s, rect=screens[i]) for i, s in enumerate(setups)}
+    data = {str(i): dict(s, rect=screens[i], target=colour_goal(i)) for i, s in enumerate(setups)}
     with open(CONFIG, "w") as f:
         json.dump(data, f)
     return data
@@ -249,6 +331,7 @@ def toggle(n, var):
     setups[n]["on"] = var.get()
     save_config()
     draw_layout()
+    rebuild()
 
 
 for n in range(len(screens)):
@@ -261,12 +344,34 @@ tk.Checkbutton(show, text="Same effects on all ticked", variable=same,
                command=lambda: share(setups[current]["effects"]), bg=theme.BG, fg=theme.TEXT,
                selectcolor=theme.FIELD, activebackground=theme.BG, activeforeground=theme.TEXT,
                font=theme.FONT).pack(side="right")
+start = setups[0]["copy_from"]
+source = tk.IntVar(value=start if start < len(setups) else -1)
+
+
+def matching():
+    for s in setups:
+        s["copy_from"] = source.get()
+    save_config()
+    rebuild()
+    src = source.get()
+    if src >= 0:
+        note.config(text=f"Other monitors now copy Monitor {src + 1}. Press 'Set as wallpaper' to apply.")
+
+
+choice = tk.Frame(root, bg=theme.BG)
+choice.pack(anchor="w", pady=4)
+theme.label(choice, "Copy colours from:").pack(side="left", padx=(0, 8))
+for value, text in [(-1, "Off")] + [(i, f"Monitor {i + 1} ({s[2]}×{s[3]})") for i, s in enumerate(screens)]:
+    tk.Radiobutton(choice, text=text, value=value, variable=source, command=matching, bg=theme.BG, fg=theme.TEXT,
+                   selectcolor=theme.FIELD, activebackground=theme.BG, activeforeground=theme.TEXT,
+                   font=theme.FONT).pack(side="left", padx=(0, 8))
 row = tk.Frame(root, bg=theme.BG)
 row.pack(fill="x", pady=6)
 theme.button(row, "Browse image / video", browse, primary=True).pack(side="left")
 theme.button(row, "My library", library).pack(side="left", padx=(8, 0))
 theme.button(row, "My desktop wallpaper", lambda: open_finder(root, use)).pack(side="left", padx=(8, 0))
 theme.button(row, "Use on all monitors", copy_to_all).pack(side="left", padx=8)
+theme.button(row, "Motion arrows...", paint_still).pack(side="left")
 note = theme.label(root, "", muted=True)
 note.pack(fill="x")
 bottom = tk.Frame(root, bg=theme.BG)

@@ -3,9 +3,12 @@ import math, random
 import pygame
 from PIL import Image, ImageOps, ImageSequence, ImageStat
 
+from alive import Alive
+import numpy as np
+from colours import recolour, table
 from media import Video, fit, is_video, surface
 
-MOTION = ["Parallax", "Breathing zoom", "Slow pan", "Camera shake", "Wavy", "Water ripple", "Heat haze"]
+MOTION = ["Alive", "Parallax", "Breathing zoom", "Slow pan", "Camera shake", "Wavy", "Water ripple", "Heat haze"]
 PARTICLES = {"Rain": 320, "Wavy rain": 280, "Snow": 250, "Fireflies": 70, "Embers": 160,
              "Bubbles": 70, "Falling leaves": 50, "Shooting stars": 4}
 EXTRA = ["Lightning", "Fog", "Light rays", "Colour pulse", "Vignette"]
@@ -16,6 +19,11 @@ def auto_effects(path):
     """Pick a popular combination from the picture's colours. Videos play as they are."""
     if is_video(path):
         return []
+    extra = [e for e in colour_effects(path) if e not in ("Parallax", "Breathing zoom")]
+    return ["Alive"] + extra
+
+
+def colour_effects(path):
     with Image.open(path) as im:
         small = im.convert("RGB").resize((64, 64))
     r, g, b = ImageStat.Stat(small).mean
@@ -34,18 +42,20 @@ def auto_effects(path):
 
 
 class Scene:
-    def __init__(self, path, effects, size):
+    def __init__(self, path, effects, size, match=None):
         self.w, self.h = w, h = size
         self.fx = set(auto_effects(path) if "Auto" in effects else effects)
         self.k = h / 1080  # keeps the preview looking like the real screen
         # only movement needs spare picture round the edges; otherwise keep it 1:1 with the screen
-        spare = 1.08 if self.fx & set(MOTION) else 1
+        spare = 1.08 if self.fx & set(MOTION) - {"Alive"} else 1
         self.big = (int(w * spare), int(h * spare))
         self.frames, self.video, self.master = [], None, None
+        self.lut = table(path, match) if match else None
         if is_video(path):
-            self.video = Video(path, self.big)
+            self.video = Video(path, self.big, self.lut)
         else:
             self.load(path)
+        self.alive = Alive(path, self.big) if "Alive" in self.fx and not self.video else None
         self.dots = [(name, [random.uniform(0, w), random.uniform(0, h), random.uniform(0.4, 1)])
                      for name, n in PARTICLES.items() if name in self.fx for _ in range(n)]
         self.layer = pygame.Surface(size, pygame.SRCALPHA)
@@ -66,6 +76,8 @@ class Scene:
                     break
                 ms = frame.info.get("duration", 100) or 100
                 pic = ImageOps.exif_transpose(frame).convert("RGB")
+                if self.lut is not None:
+                    pic = Image.fromarray(recolour(np.asarray(pic), self.lut))
                 self.frames.append((surface(fit(pic, self.big)), ms / 1000))
                 if "Breathing zoom" in self.fx and not moving:
                     # zoom from a larger copy of the original, so it is only resized once
@@ -84,6 +96,9 @@ class Scene:
             if self.ft >= self.frames[self.frame][1]:
                 self.frame, self.ft = (self.frame + 1) % len(self.frames), 0.0
             img = self.frames[self.frame][0]
+        original = img
+        if self.alive:
+            img = self.alive.draw(img, self.t)
         bw, bh = self.big
         mx, my = (bw - w) / 2, (bh - h) / 2
 
@@ -115,7 +130,7 @@ class Scene:
         if "Breathing zoom" in fx:
             z = (1 - math.cos(t * 0.7)) / 2
             cw, ch = int(bw - (bw - w) * z), int(bh - (bh - h) * z)
-            src = self.master if self.master and img is not self.moved else img
+            src = self.master if self.master and img is original else img
             r = src.get_width() / bw
             sw, sh = min(src.get_width(), round(cw * r)), min(src.get_height(), round(ch * r))
             crop = src.subsurface(((src.get_width() - sw) // 2, (src.get_height() - sh) // 2, sw, sh))
