@@ -1,0 +1,3 @@
+03:22:28 v3 raised=True host=5179690 layered=1 visible=1 rect=-1920,360,1920,1080
+03:22:28 monitor 1: first frame drew 1080 of 1080 lines
+03:22:28 monitor 0: first frame drew 1440 of 1440 lines

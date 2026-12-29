@@ -1,9 +1,11 @@
 """Runs one monitor's wallpaper.  Usage: player.py MONITOR_NUMBER TOKEN"""
-import ctypes, json, os, sys, time, traceback
+import ctypes, json, os, random, sys, time, traceback
 import pygame
 from effects import Scene
 from store import CONFIG, STATE, HOME, library_items, same_picture
 import options
+import sync
+from preload import Preload
 from pause import covered, on_battery
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,13 +161,8 @@ def token_now():
         return ""
 
 
-def next_slide(item, size):
-    """The next library wallpaper, with the settings last used on it."""
-    files = library_items()
-    if len(files) < 2:
-        return None
-    at = next((i for i, p in enumerate(files) if same_picture(p, item["path"])), -1)
-    item["path"] = path = files[(at + 1) % len(files)]
+def scene_for(path, item, size):
+    """A wallpaper with the settings last used on it."""
     try:
         with open(os.path.join(HOME, "wallpaper_settings.json")) as f:
             saved = json.load(f).get(path, {})
@@ -175,32 +172,91 @@ def next_slide(item, size):
                  saved.get("trim", 0), saved.get("adjust"))
 
 
+def shuffles(opts, monitor):
+    """The slideshow only runs with Shuffle ticked, on the monitor chosen under 'Shuffle on monitor'."""
+    return bool(opts["shuffle"]) and str(opts["shuffle_on"]) == str(monitor)
+
+
+def next_slide(current, opts, monitor="0"):
+    """The next wallpaper: from the favourites if there are any, otherwise the whole library."""
+    files = library_items()
+    starred = [p for p in files if any(os.path.isfile(s) and same_picture(p, s) for s in opts["favourites"])]
+    files = starred or files
+    if opts["shuffle"]:  # this monitor's own shuffle list wins
+        files = [p for p in opts["lists"].get(str(monitor), []) if os.path.isfile(p)]  # empty = leave it alone
+    at = next((i for i, p in enumerate(files) if same_picture(p, current)), -1)
+    others = [i for i in range(len(files)) if i != at]
+    if not others:
+        return None
+    return files[random.choice(others) if opts["shuffle"] else (at + 1) % len(files)]
+
+
+def load(index, size):
+    """This monitor's saved setup and its scene, with the first frame already drawn."""
+    with open(CONFIG) as f:
+        item = json.load(f)[index]
+    scene = Scene(item["path"], item["effects"], size, item.get("target"), item.get("trim", 0), item.get("adjust"))
+    surface = pygame.Surface(size, 0, 32)
+    scene.draw(surface, 0)
+    return item, scene, surface
+
+
 def main():
     index, token = sys.argv[1:3]
     dpi_aware()
     with open(CONFIG) as f:
-        item = json.load(f)[index]
-    x, y, w, h = item["rect"]
-    scene = Scene(item["path"], item["effects"], (w, h), item.get("target"), item.get("trim", 0), item.get("adjust"))
-    surface = pygame.Surface((w, h), 0, 32)
+        x, y, w, h = json.load(f)[index]["rect"]
+    item, scene, surface = load(index, (w, h))  # do the slow part before showing anything
+    everyone = sys.argv[3].split(",") if len(sys.argv) > 3 else [index]
+    sync.mark(token, index)
+    sync.wait(token, everyone)
     window = DesktopWindow(x, y, w, h) if WIN else None
+    if window:
+        window.show(surface)
+    sync.mark(token, "go")  # the old wallpapers can close now
     clock = pygame.time.Clock()
     frames = 0
     opts, checked, paused, shown_for = options.load(), 0.0, False, 0.0
-    while token_now() == token and (not window or window.u.IsWindow(window.hwnd)):
+    chosen = showing = item["path"]  # chosen = the normal wallpaper, showing = what is on screen
+    upcoming = Preload(index, (w, h), load, item)
+    while not window or window.u.IsWindow(window.hwnd):
+        upcoming.watch()
+        newest = token_now()
+        if newest != token:
+            plan = sync.planned(newest)
+            if index not in plan["keep"]:
+                break
+            token = newest
+            try:  # swap in place: no new program or window to start
+                item, scene, surface = upcoming.take()
+                chosen = showing = item["path"]
+                shown_for = 0.0
+            except Exception:
+                log(traceback.format_exc())  # keep the current picture
+            sync.mark(token, index)
+            sync.wait(token, plan["all"])
+            if window:
+                window.show(surface)
+            sync.mark(token, "go")
         dt = min(clock.tick(opts["fps"]) / 1000, 0.1)
         if time.time() - checked >= 1:  # once a second is enough
             checked, opts = time.time(), options.load()
+            sync.beat(index, (x, y, w, h))
             paused = frames > 0 and ((opts["pause_full"] and covered(x, y, w, h))
                                      or (opts["pause_battery"] and on_battery()))
             if not paused:
                 shown_for += 1
-            if opts["slides"] and shown_for >= opts["slides"] * 60:
-                shown_for = 0
-                try:
-                    scene = next_slide(item, (w, h)) or scene
-                except Exception:
-                    log(traceback.format_exc())  # keep the current one
+            try:
+                due = options.timed_path(opts, index, time.localtime().tm_hour)
+                turn = shuffles(opts, index)
+                want = due or (showing if opts["slides"] and turn else chosen)
+                if not due and turn and opts["slides"] and shown_for >= opts["slides"] * 60:
+                    shown_for = 0
+                    want = next_slide(showing, opts, index) or showing
+                if want != showing:
+                    scene, showing = scene_for(want, item, (w, h)), want
+            except Exception:
+                log(traceback.format_exc())  # keep the current one
         if paused:
             if window:
                 msg = wt.MSG()
@@ -217,11 +273,13 @@ def main():
             if frames % opts["fps"] == 0:
                 window.restack()
         frames += 1
+    newer = token_now()
+    if window and newer not in ("stop", token):
+        sync.wait(newer, ["go"])  # hold the old picture until the new ones are up
     if window:  # remove our window and repaint the normal wallpaper
         window.u.DestroyWindow(window.hwnd)
-        buf = ctypes.create_unicode_buffer(520)
-        window.u.SystemParametersInfoW(0x73, 520, buf, 0)
-        window.u.SystemParametersInfoW(20, 0, buf, 0)
+        window.u.RedrawWindow.argtypes = [wt.HWND, ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
+        window.u.RedrawWindow(None, None, None, 0x0185)  # repaint only, never change Windows' wallpaper
 
 
 if __name__ == "__main__":

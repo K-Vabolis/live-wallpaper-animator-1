@@ -5,12 +5,13 @@ A dark-themed Windows app that turns your images and videos into animated deskto
 ## Features
 - Image and video wallpapers (videos loop without sound)
 - Motion for still pictures: Alive, Wind, Breathe, Flowing water, Drifting sky, Glow
-- Motion arrows and a keep-still brush
-- Weather and extra effects
-- Slideshow through your library
+- Motion arrows, a keep-still brush, weather and extra effects
+- Both screens switch together, with a progress indicator
+- Shuffle slideshow with its own picture list, on the monitor you choose
+- Day and night wallpapers
 - Pauses when a window covers the screen, or optionally on battery
 - 15, 24 or 30 FPS
-- Library with search, four thumbnail sizes and a zoomable viewer
+- Library with search, favourites, four thumbnail sizes and a zoomable viewer
 - Settings saved for each wallpaper
 - Drag or auto arrange monitors, then apply the layout to Windows
 - Copy colours from one monitor to the others

@@ -7,6 +7,7 @@ from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 import theme
 import options
+import sync
 from shortcuts import ICON, PLACES, exists, set_shortcut
 from startup import NO_TRAY, launch
 from alive import arrows_path, load_arrows, still_path
@@ -366,6 +367,8 @@ def library_zoom(step):
 
 
 def draw_library():
+    if ready and "shuffle_view" in globals():
+        draw_shuffle()
     if not ready:
         shelf.delete("all")
         shelf.create_text(280, 80, text="Loading your library...", fill=theme.MUTED, font=theme.FONT)
@@ -390,10 +393,179 @@ def draw_library():
         shelf.create_rectangle(x - 1, y - 1, x + tile[0], y + tile[1], width=3 if used else 1,
                                outline=theme.ACCENT if used else theme.FIELD, tags=tag)
         hint = f"{os.path.basename(path)[:40]}:  {summary(path)[:60]}"
+        starred = is_favourite(path)
+        marks = ("star", tag) if starred else ("star", "hover", tag, f"h{n}")  # "hover" ones hide until pointed at
+        state = "normal" if starred else "hidden"
+        shelf.create_oval(x + 3, y + 3, x + 25, y + 25, fill=theme.BG, outline="", tags=marks, state=state)
+        shelf.create_text(x + 14, y + 13, text="★" if starred else "☆", fill="#ffd54a", font=("Segoe UI", 13),
+                          tags=marks, state=state)
         shelf.tag_bind(tag, "<Enter>", lambda _e, t=hint: note.config(text=t))
-        shelf.tag_bind(tag, "<Button-1>", lambda _e, p=path: use(p))
+        shelf.tag_bind(tag, "<Button-1>", lambda _e, p=path: clicked(p))
         shelf.tag_bind(tag, "<Button-3>", lambda _e, p=path: view(p))
     shelf.config(scrollregion=(0, 0, 560, max((len(items) + columns - 1) // columns * down + 8, int(shelf["height"]))))
+
+
+def is_favourite(path):
+    return any(os.path.isfile(p) and same_picture(path, p) for p in options.load()["favourites"])
+
+
+def favourite(path=None):
+    """Star or unstar a wallpaper (the selected monitor's, if none is given)."""
+    path = path or setups[current]["path"]
+    if not os.path.isfile(path):
+        return note.config(text="Click a wallpaper in the library first, then ★.")
+    data = options.load()
+    kept = [p for p in data["favourites"] if os.path.isfile(p) and not same_picture(path, p)]
+    added = len(kept) == len([p for p in data["favourites"] if os.path.isfile(p)])
+    data["favourites"] = kept + [path] if added else kept
+    opts.update(favourites=data["favourites"])
+    options.save(data)
+    draw_library()
+    note.config(text="Added to favourites." if added else "Removed from favourites.")
+
+
+def day_night():
+    win = tk.Toplevel(root, bg=theme.BG, padx=14, pady=12)
+    win.title("Day and night")
+    monitor = str(current)
+    theme.label(win, f"Monitor {current + 1}").pack(anchor="w")
+    on = tk.BooleanVar(value=opts["timed"])
+    check(win, "Switch wallpapers by time", on, lambda: choose("timed", on.get())).pack(anchor="w")
+    names = {}
+
+    def refresh():
+        for when, label in names.items():
+            path = opts["daynight"].get(monitor, {}).get(when, "")
+            label.config(text=os.path.basename(path)[:40] if path else "not set")
+
+    def assign(when):
+        path = setups[int(monitor)]["path"]
+        if not os.path.isfile(path):
+            return messagebox.showinfo("Wallpaper Motion", "Choose a wallpaper for this monitor first.", parent=win)
+        opts["daynight"].setdefault(monitor, {})[when] = path
+        on.set(True)
+        opts["timed"] = True
+        options.save(opts)
+        refresh()
+
+    for when in ("day", "night"):
+        line = tk.Frame(win, bg=theme.BG)
+        line.pack(fill="x", pady=3)
+        theme.button(line, f"Use current for {when}", lambda w=when: assign(w)).pack(side="left")
+        names[when] = theme.label(line, "", muted=True)
+        names[when].pack(side="left", padx=8)
+    hours = tk.Frame(win, bg=theme.BG)
+    hours.pack(anchor="w", pady=(6, 0))
+    menu(hours, "Day from", "day", {f"{h}:00": h for h in range(5, 12)})
+    menu(hours, "Night from", "night", {f"{h}:00": h for h in range(16, 24)})
+    theme.label(win, "Pick a wallpaper, press a button, then repeat. Press 'Set as wallpaper' when done.",
+                muted=True).pack(anchor="w", pady=(8, 0))
+    refresh()
+
+
+def clicked(path):
+    if "star" in shelf.gettags("current"):
+        favourite(path)
+    elif picking and opts["shuffle"]:
+        add_to_shuffle(path)
+    else:
+        use(path)
+
+
+def hover(e=None):
+    """Show the star on whichever picture the mouse is over."""
+    shelf.itemconfig("hover", state="hidden")
+    if e:
+        columns, tile = SIZES[level]
+        column = int((shelf.canvasx(e.x) - 4) // (tile[0] + 5))
+        row = int((shelf.canvasy(e.y) - 4) // (tile[1] + 8))
+        if 0 <= column < columns and row >= 0:
+            shelf.itemconfig(f"h{row * columns + column}", state="normal")
+
+
+picking = False  # True while library clicks add to the shuffle list
+
+
+def shuffle_list():
+    return [p for p in opts["lists"].get(str(shuffle_monitor.get()), []) if os.path.isfile(p)]
+
+
+def set_shuffle_list(paths):
+    opts["lists"][str(shuffle_monitor.get())] = paths
+    options.save(opts)
+    draw_shuffle()
+
+
+def add_to_shuffle(path):
+    if any(same_picture(path, p) for p in shuffle_list()):
+        return note.config(text="That one is already in this monitor's shuffle list.")
+    set_shuffle_list(shuffle_list() + [path])
+    note.config(text=f"Added to monitor {shuffle_monitor.get() + 1}'s shuffle list.")
+
+
+def pick():
+    global picking
+    picking = not picking
+    pick_button.config(text="Done" if picking else "+ Add from library")
+    note.config(text="Click pictures in the library to add them, then press Done." if picking else "")
+
+
+def shuffling():
+    global picking
+    choose("shuffle", mix.get())
+    picking = False
+    pick_button.config(text="+ Add from library")
+    if mix.get() and not opts["slides"]:  # shuffle needs a timer
+        every.set("5 min")
+        choose("slides", 5)
+    show_shuffle()
+
+
+def show_shuffle():
+    for child in timing.winfo_children():  # the timer means nothing without Shuffle
+        if isinstance(child, tk.OptionMenu) and str(child.cget("textvariable")) == str(every):
+            child.config(state="normal" if opts["shuffle"] else "disabled")
+    if opts["shuffle"]:
+        shuffle_panel.pack(after=pauses, anchor="w", fill="x", pady=(6, 0))
+        draw_shuffle()
+    else:
+        shuffle_panel.pack_forget()
+
+
+def side_of(i):
+    """Where monitor i sits, in words, so the number can't be mistaken."""
+    x, y, w, h = screens[i]
+    if len(screens) != 2:
+        return f"{w}×{h}"
+    ox, oy = screens[1 - i][:2]
+    if abs(x - ox) >= abs(y - oy):
+        return f"{'Left' if x < ox else 'Right'} screen ({w}×{h})"
+    return f"{'Top' if y < oy else 'Bottom'} screen ({w}×{h})"
+
+
+def draw_shuffle():
+    if not ready or not opts["shuffle"]:
+        return
+    shuffle_view.delete("all")
+    for i, radio in enumerate(shuffle_radios):
+        radio.config(text=f"{i + 1}: {side_of(i)}")
+        radio.pack_forget()
+    for i in sorted(range(len(screens)), key=lambda i: screens[i]):  # same order as the boxes at the top
+        shuffle_radios[i].pack(side="left", padx=(0, 8))
+    paths = shuffle_list()
+    for n, path in enumerate(paths):
+        x, y, tag = n % 5 * 80 + 2, n // 5 * 49 + 2, f"s{n}"
+        picture = thumb(path, (74, 42))
+        if picture:
+            shuffle_view.create_image(x, y, image=picture, anchor="nw", tags=tag)
+        shuffle_view.create_rectangle(x, y, x + 74, y + 42, outline=theme.FIELD, tags=tag)
+        shuffle_view.create_text(x + 66, y + 8, text="✕", fill=theme.TEXT, tags=tag)
+        shuffle_view.tag_bind(tag, "<Button-1>",
+                              lambda _e, p=path: set_shuffle_list([q for q in shuffle_list() if q != p]))
+    if not paths:
+        shuffle_view.create_text(4, 20, anchor="w", fill=theme.MUTED, font=theme.FONT,
+                                 text="Empty: this monitor stays as it is.")
+    shuffle_view.config(scrollregion=(0, 0, 400, max(100, (len(paths) + 4) // 5 * 49 + 4)))
 
 
 def expand():
@@ -825,7 +997,24 @@ def apply():
         set_token("stop")
         return note.config(text="No wallpaper is chosen for a ticked monitor, so your normal desktop is shown.")
     save_config()
-    launch(str(time.time()))  # older wallpapers see a new token and close
+    token = str(time.time())
+    set_button.config(text="Applying...", state="disabled")
+    progress.pack(side="left", expand=True, padx=8)
+    progress.start(12)
+    launch(token)  # running wallpapers swap, others close
+    finished(token, time.time())
+
+
+def finished(token, began):
+    """Watch for the wallpapers to report that they are on screen."""
+    done = os.path.exists(os.path.join(sync.FOLDER, f"{token}-go"))
+    if not done and time.time() - began < 25:
+        return root.after(50, finished, token, began)
+    progress.stop()
+    progress.pack_forget()
+    set_button.config(text="✓ Done" if done else "Set as wallpaper", state="normal")
+    note.config(text="Wallpaper set." if done else "Could not confirm it started. Check your desktop, then try again.")
+    root.after(2000, lambda: set_button.config(text="Set as wallpaper") if set_button["text"] == "✓ Done" else None)
 
 
 def check(parent, text, var, command):
@@ -864,12 +1053,28 @@ search = tk.StringVar()
 box = theme.entry(head, search)
 box.config(width=12)
 box.pack(side="left")
+hint = tk.Label(box, text="Search...", bg=theme.FIELD, fg=theme.MUTED, font=theme.FONT, cursor="xterm", bd=0)
+
+
+def show_hint(typing=False):
+    if search.get() or typing:
+        hint.place_forget()
+    else:
+        hint.place(x=4, rely=0.5, anchor="w")
+
+
+hint.bind("<Button-1>", lambda _e: box.focus_set())
+box.bind("<FocusIn>", lambda _e: show_hint(True))
+box.bind("<FocusOut>", lambda _e: show_hint())
+search.trace_add("write", lambda *_: show_hint(root.focus_get() is box))
+show_hint()
 search.trace_add("write", lambda *_: (draw_library(), shelf.yview_moveto(0)))
 wider = theme.button(head, "Expand", expand)
 wider.pack(side="right", padx=(6, 0))
 theme.button(head, "+", lambda: library_zoom(1)).pack(side="right", padx=(4, 0))
 theme.button(head, "−", lambda: library_zoom(-1)).pack(side="right", padx=(6, 0))
 theme.button(head, "Remove", remove_from_library).pack(side="right")
+theme.button(head, "★", favourite).pack(side="right", padx=(0, 6))
 theme.button(head, "+ Add", add_to_library, primary=True).pack(side="right", padx=6)
 area = tk.Frame(main, bg=theme.BG)
 area.pack(fill="x")
@@ -885,6 +1090,8 @@ bar.pack(side="right", fill="y")
 shelf.config(yscrollcommand=bar.set)
 for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
     shelf.bind(event, scroll)
+shelf.bind("<Motion>", hover)
+shelf.bind("<Leave>", lambda _e: hover())
 
 grid = tk.Frame(side, bg=theme.BG)
 grid.pack(fill="x")
@@ -898,6 +1105,7 @@ for title, names in (("", ["Auto"]), ("Motion", MOTION), ("Weather", list(PARTIC
     r += (len(names) + 2) // 3
 tools = tk.Frame(side, bg=theme.BG)
 tools.pack(anchor="w", pady=4)
+theme.button(tools, "Day / night...", day_night).pack(side="right", padx=(6, 0))
 theme.button(tools, "Motion arrows...", paint_still).pack(side="left")
 theme.button(tools, "Auto arrange monitors...", auto_arrange).pack(side="left", padx=(6, 0))
 
@@ -954,7 +1162,7 @@ def matching():
 choice = tk.Frame(side, bg=theme.BG)
 choice.pack(anchor="w")
 theme.label(choice, "Copy colours from:").pack(side="left")
-for value, text in [(-1, "Off")] + [(i, str(i + 1)) for i in range(len(screens))]:
+for value, text in [(-1, "Off")] + [(i, str(i + 1)) for i in sorted(range(len(screens)), key=lambda i: screens[i])]:
     tk.Radiobutton(choice, text=text, value=value, variable=source, command=matching, bg=theme.BG, fg=theme.TEXT,
                    selectcolor=theme.FIELD, activebackground=theme.BG, activeforeground=theme.TEXT,
                    font=theme.FONT).pack(side="left")
@@ -973,12 +1181,15 @@ def menu(parent, text, key, choices):
     box.config(bg=theme.FIELD, fg=theme.TEXT, activebackground=theme.FIELD, activeforeground=theme.TEXT,
                relief="flat", highlightthickness=0, font=theme.FONT)
     box.pack(side="left", padx=(4, 10))
+    return var
 
 
 timing = tk.Frame(side, bg=theme.BG)
 timing.pack(anchor="w", pady=(4, 0))
 menu(timing, "FPS", "fps", {"30": 30, "24": 24, "15": 15})
-menu(timing, "Slideshow", "slides", {"Off": 0, "1 min": 1, "5 min": 5, "15 min": 15, "1 hour": 60})
+every = menu(timing, "Slideshow", "slides", {"Off": 0, "20 sec": 1 / 3, "1 min": 1, "5 min": 5, "15 min": 15, "1 hour": 60})
+mix = tk.BooleanVar(value=opts["shuffle"])
+check(timing, "Shuffle", mix, shuffling).pack(side="left")
 pauses = tk.Frame(side, bg=theme.BG)
 pauses.pack(anchor="w")
 for key, text in (("pause_full", "Pause when covered"), ("pause_battery", "Pause on battery")):
@@ -986,7 +1197,9 @@ for key, text in (("pause_full", "Pause when covered"), ("pause_battery", "Pause
     check(pauses, text, var, lambda k=key, v=var: choose(k, v.get())).pack(side="left")
 bottom = tk.Frame(side, bg=theme.BG)
 bottom.pack(side="bottom", fill="x", pady=(8, 0))
-theme.button(bottom, "Set as wallpaper", apply, primary=True).pack(side="right")
+set_button = theme.button(bottom, "Set as wallpaper", apply, primary=True)
+set_button.pack(side="right")
+progress = ttk.Progressbar(bottom, mode="indeterminate", length=150)
 theme.button(bottom, "Stop wallpaper", lambda: set_token("stop")).pack(side="left")
 stage.bind("<Configure>", later)
 
@@ -1067,6 +1280,27 @@ def tray_changed(var):
         open(NO_TRAY, "w").close()
 
 
+shuffle_panel = tk.Frame(side, bg=theme.BG)
+top = tk.Frame(shuffle_panel, bg=theme.BG)
+top.pack(fill="x")
+theme.label(top, "Shuffle on monitor:").pack(side="left")
+shuffle_monitor = tk.IntVar(value=opts["shuffle_on"] if opts["shuffle_on"] < len(screens) else 0)
+where = tk.Frame(shuffle_panel, bg=theme.BG)
+where.pack(fill="x")
+shuffle_radios = []
+for i in range(len(screens)):
+    shuffle_radios.append(tk.Radiobutton(where, value=i, variable=shuffle_monitor, command=lambda: (choose("shuffle_on", shuffle_monitor.get()), draw_shuffle()),
+                   bg=theme.BG, fg=theme.TEXT, selectcolor=theme.FIELD, activebackground=theme.BG,
+                   activeforeground=theme.TEXT, font=theme.FONT))
+    shuffle_radios[-1].pack(side="left", padx=(0, 8))
+pick_button = theme.button(top, "+ Add from library", pick, primary=True)
+pick_button.pack(side="right")
+shuffle_view = tk.Canvas(shuffle_panel, width=400, height=100, bg=theme.CARD, highlightthickness=0,
+                         yscrollincrement=49)
+shuffle_view.pack(anchor="w", pady=(4, 0))
+for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+    shuffle_view.bind(event, lambda e: shuffle_view.yview_scroll(-1 if (e.delta > 0 or e.num == 4) else 1, "units"))
+show_shuffle()
 extras = tk.Frame(side, bg=theme.BG)
 extras.pack(anchor="w", pady=(8, 0))
 for place in PLACES:
