@@ -17,9 +17,9 @@ def needs_it(path, screen):
     return max(screen[0] / w, screen[1] / h) > 1.2
 
 
-def enhance(path, tile=256, edge=12):
+def enhance(path, tile=128, edge=16):
     """Return the path of the enhanced copy, making it first if needed."""
-    name = os.path.splitext(os.path.basename(path))[0] + "_enhanced.png"
+    name = os.path.splitext(os.path.basename(path))[0] + "_enhanced4.png"
     target = os.path.join(LIBRARY, digest(path)[:10], name)
     if os.path.exists(target):
         return target
@@ -34,6 +34,8 @@ def enhance(path, tile=256, edge=12):
         for x in range(0, w, tile):
             top, left = max(0, y - edge), max(0, x - edge)
             piece = src[top:y + tile + edge, left:x + tile + edge]
+            side = tile + 2 * edge  # the model takes one size only, so fill out the pieces at the borders
+            piece = np.pad(piece, ((0, side - piece.shape[0]), (0, side - piece.shape[1]), (0, 0)), "edge")
             net.setInput(piece.transpose(2, 0, 1)[None].copy())
             big = (net.forward()[0].transpose(1, 2, 0).clip(0, 1) * 255).round().astype(np.uint8)
             ch, cw = min(tile, h - y) * 4, min(tile, w - x) * 4

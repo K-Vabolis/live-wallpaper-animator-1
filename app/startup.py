@@ -20,8 +20,14 @@ def launch(token):
         json.dump(data, f)
     wanted = [i for i, item in data.items()
               if int(i) < len(now) and item.get("on", True) and os.path.isfile(item["path"])]
+    try:
+        with open(STATE) as f:
+            stopped = f.read() == "stop"
+    except OSError:
+        stopped = False
     sync.reset()
-    keep = [i for i in wanted if sync.running(i, data[i]["rect"])]  # these swap pictures without restarting
+    # running wallpapers swap pictures without restarting, but stopped ones may still look alive for a moment
+    keep = [] if stopped else [i for i in wanted if sync.running(i, data[i]["rect"])]
     sync.plan(token, wanted, keep)
     with open(STATE, "w") as f:
         f.write(token)

@@ -12,6 +12,7 @@ from shortcuts import ICON, PLACES, exists, set_shortcut
 from startup import NO_TRAY, launch
 from alive import arrows_path, load_arrows, still_path
 from finder import open_finder, per_monitor_paths
+import bigger
 from colours import target
 from effects import ALL, MOTION, PARTICLES, EXTRA, Scene, auto_effects, decode
 from media import VIDEO_EXT, is_video
@@ -859,6 +860,28 @@ def improve(path, screen):
     check()
 
 
+def find_bigger():
+    path = setups[current]["path"]
+    if not os.path.isfile(path) or is_video(path):
+        return note.config(text="Choose a picture first.")
+
+    def done(old, new):
+        for s in setups:
+            if s["path"] in old:
+                s["path"] = new
+        for p in old:
+            if p in memory:
+                memory[new] = memory[p]
+        scenes.clear()
+        save_config()
+        select(current)
+        remember_settings()
+        draw_library()
+        note.config(text="Bigger picture added. Press 'Set as wallpaper' to show it.")
+
+    bigger.find(root, path, screens[current][2:], done, lambda text: note.config(text=text))
+
+
 def paint_still():
     """Left-drag brushes what must not move; right-drag draws the direction something should flow."""
     path = setups[current]["path"]
@@ -1001,7 +1024,13 @@ def apply():
     set_button.config(text="Applying...", state="disabled")
     progress.pack(side="left", expand=True, padx=8)
     progress.start(12)
-    launch(token)  # running wallpapers swap, others close
+    try:
+        launch(token)  # running wallpapers swap, others close
+    except Exception as e:  # never leave the button stuck on "Applying..."
+        progress.stop()
+        progress.pack_forget()
+        set_button.config(text="Set as wallpaper", state="normal")
+        return messagebox.showerror("Wallpaper Motion", f"Could not start the wallpaper:\n{e}")
     finished(token, time.time())
 
 
@@ -1039,6 +1068,7 @@ theme.button(row, "Change wallpaper", browse, primary=True).pack(side="left")
 theme.button(row, "Clear monitor", remove).pack(side="left", padx=(6, 0))
 theme.button(row, "Desktop wallpaper", lambda: open_finder(root, use)).pack(side="left", padx=6)
 theme.button(row, "Use on all", copy_to_all).pack(side="left")
+theme.button(row, "Find bigger copy", find_bigger).pack(side="left", padx=(6, 0))
 stage = tk.Frame(main, bg=theme.CARD, width=560, height=250)
 stage.pack(fill="x")
 stage.pack_propagate(False)
