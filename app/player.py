@@ -81,6 +81,8 @@ class DesktopWindow:
         u.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
         u.SetLayeredWindowAttributes.argtypes = [wt.HWND, wt.COLORREF, wt.BYTE, wt.DWORD]
         u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        u.GetParent.restype = wt.HWND
+        u.GetParent.argtypes = [wt.HWND]
         u.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.c_void_p]
         u.GetDC.restype = wt.HDC
         u.GetDC.argtypes = u.IsWindow.argtypes = u.IsWindowVisible.argtypes = u.DestroyWindow.argtypes = [wt.HWND]
@@ -132,6 +134,18 @@ class DesktopWindow:
         worker = self.u.FindWindowExW(self.progman, None, "WorkerW", None)
         if worker:
             self.u.SetWindowPos(worker, 1, 0, 0, 0, 0, 0x0013)  # 1 = very bottom
+
+    def follow(self, x, y, w, h):
+        """Put the window back over its screen if Windows has moved or resized it."""
+        now, area = wt.RECT(), wt.RECT()
+        self.u.GetWindowRect(self.hwnd, ctypes.byref(now))
+        if (now.left, now.top, now.right - now.left, now.bottom - now.top) == (x, y, w, h):
+            return
+        self.u.GetWindowRect(self.u.GetParent(self.hwnd), ctypes.byref(area))
+        self.u.SetWindowPos(self.hwnd, None, x - area.left, y - area.top, w, h, 0x0014)  # keep z-order, no focus
+        self.w, self.h = w, h
+        self.info = BitmapHeader(ctypes.sizeof(BitmapHeader), w, -h, 1, 32)
+        log(f"moved back to {x},{y},{w},{h}")
 
     def show(self, surface):
         msg = wt.MSG()
@@ -241,6 +255,22 @@ def main():
         dt = min(clock.tick(opts["fps"]) / 1000, 0.1)
         if time.time() - checked >= 1:  # once a second is enough
             checked, opts = time.time(), options.load()
+            try:  # screens can move or change size after sleep, a game or a monitor turning off
+                screens = monitors()
+                if window and int(index) < len(screens):
+                    nx, ny, nw, nh = screens[int(index)]
+                    if (nw, nh) != (w, h):  # redraw everything at the new size
+                        new_surface = pygame.Surface((nw, nh), 0, 32)
+                        new_scene = (Scene(showing, item["effects"], (nw, nh), item.get("target"), item.get("trim", 0),
+                                           item.get("adjust")) if showing == item["path"]
+                                     else scene_for(showing, item, (nw, nh)))
+                        new_scene.draw(new_surface, 0)
+                        scene, surface = new_scene, new_surface
+                        upcoming = Preload(index, (nw, nh), load, item)
+                    x, y, w, h = nx, ny, nw, nh
+                    window.follow(x, y, w, h)
+            except Exception:
+                log(traceback.format_exc())  # try again next second
             sync.beat(index, (x, y, w, h))
             paused = frames > 0 and ((opts["pause_full"] and covered(x, y, w, h))
                                      or (opts["pause_battery"] and on_battery()))
